@@ -903,6 +903,10 @@
       {
         "id": 16,
         "name": "Reset (lyrics start again at the first syllable)"
+      },
+      {
+        "id": 17,
+        "name": "Hebrew letter (Hebrew letters mode): 1 semitone per letter, 0 V = Alef, 1.75 V = Tav; polyphonic"
       }
     ],
     "outputs": [
@@ -914,6 +918,7 @@
     "data": {
       "lyrics": "",
       "beatbox": false,
+      "hebrew": false,
       "voices": 1,
       "quality": "eco"
     }

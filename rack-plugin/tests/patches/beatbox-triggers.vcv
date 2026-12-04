@@ -313,6 +313,7 @@
       "data": {
         "lyrics": "B t Pf t B . Pf t",
         "beatbox": true,
+        "hebrew": false,
         "voices": 1,
         "quality": "eco"
       }

@@ -313,6 +313,7 @@
       "data": {
         "lyrics": "doh ray mee fah soh lah tee doh",
         "beatbox": false,
+        "hebrew": false,
         "voices": 1,
         "quality": "eco"
       }

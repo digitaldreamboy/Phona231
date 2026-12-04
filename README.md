@@ -1,3 +1,37 @@
+# Phona 231
+
+A fork of [Phona](https://github.com/millxing/Phona) by Spunoza (MIT) that teaches the voice the
+22 Hebrew letters, to sing with [231 Gates](https://github.com/digitaldreamboy/231-Gates-VCV).
+It installs as its own plugin (**Phona231**), beside the original Phona.
+
+## Hebrew letters mode
+
+Right-click Phona > **Hebrew letters (231 Gates)**. Each gate then sings one letter as a syllable:
+its consonant, then the vowel of the VOWEL control (i, e, a, o, u).
+
+- **LETTER** input (next to EXT IN): 1 semitone (1/12 V) per letter, 0 V = Alef … 1.75 V = Tav.
+  Polyphonic: each voice sings its own letter. Any 1 V/oct sequencer or quantizer can pick letters.
+- With LETTER unpatched, the gates go through the letters in order; RESET returns to Alef.
+- GATE, V/OCT, BODY and every voice control work as in lyrics mode.
+
+| Letters | Sound | Mouth (Sefer Yetzirah 2:3) |
+| --- | --- | --- |
+| Alef, He, Het, Ayin | ʔ, h, ħ, ʕ | throat |
+| Gimel, Yod, Kaf, Qof | g, j, k, q | palate |
+| Dalet, Tet, Lamed, Nun, Tav | d, t, l, n, t | tongue |
+| Zayin, Samekh, Shin, Resh, Tsadi | z, s, ʃ, r, ts | teeth |
+| Bet, Vav, Mem, Pe | b, v, m, p | lips |
+
+The reading follows Sephardi and Mizrahi practice and keeps the pharyngeal Het and Ayin. Tet and
+Tav share [t]. Dagesh forms (bet/vet, kaf/khaf, pe/fe) are not separated yet.
+
+Tests: `cargo test --release --test hebrew` (all 22 letters plan as syllables and sound);
+`cargo run --release --example hebrew -- <dir>` writes the alef-bet and the Caleb circuit as WAV.
+
+The original Phona README follows.
+
+---
+
 # Phona
 
 A physical-model singing voice for VCV Rack 2. Phona simulates the vocal folds and the vocal tract

@@ -431,6 +431,28 @@ fn sung_syllable(w: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+/// The 22 Hebrew letters as consonants, Alef to Tav (Phona231, for the 231 Gates link). The
+/// reading follows Sephardi and Mizrahi practice and keeps the throat letters: Het [ħ] and
+/// Ayin [ʕ] are pharyngeal, Alef a glottal stop, Qof uvular. Tet and Tav share [t].
+pub const HEBREW_CONSONANTS: [&str; 22] =
+    ["ʔ", "b", "g", "d", "h", "v", "z", "ħ", "t", "j", "k", "l", "m", "n", "s", "ʕ", "p", "ts", "q", "r", "ʃ", "t"];
+
+/// A letter syllable token: "heb", then the letter (a = Alef … v = Tav), then the vowel along
+/// the VOWEL axis (i, e, a, o, u). "hebka" is Kaf with [ɑ]. Lyric words are ASCII only, so the
+/// module builds these tokens rather than Hebrew text.
+fn hebrew_syllable(w: &str) -> Option<[&'static str; 2]> {
+    let b = w.as_bytes();
+    if b.len() != 5 || &b[..3] != b"heb" {
+        return None;
+    }
+    let letter = b[3].checked_sub(b'a')? as usize;
+    let vowel = b"ieaou".iter().position(|&c| c == b[4])?;
+    if letter >= HEBREW_CONSONANTS.len() {
+        return None;
+    }
+    Some([HEBREW_CONSONANTS[letter], VOWELS[vowel]])
+}
+
 /// Lyrics text → syllable plans. `text` is UTF-8 (NUL-terminated). Words are looked up in the CMU
 /// pronouncing dictionary (letter-to-sound rules for the rest); a typed hyphen splits syllables
 /// ("ti-ger"). Allocates: call OFF the audio thread. Returns null on failure or for no syllables.
@@ -445,9 +467,13 @@ pub extern "C" fn chim_lyrics_new(text: *const c_char, female: f64, tune: *const
         let body = BodyMix::new(fin(female, 0.0, 1.0, 0.0), 0.0);
         chimera::phonetics::planner::init();
         let words = |w: &str, reduce: bool| -> Vec<Segment> {
+            let seg = |ipa: &&str| Segment { ipa: ipa.to_string(), stress: Some(1), ..Default::default() };
             match sung_syllable(w) {
-                Some(p) => p.iter().map(|ipa| Segment { ipa: ipa.to_string(), stress: Some(1), ..Default::default() }).collect(),
-                None => g2p().word(w, reduce),
+                Some(p) => p.iter().map(seg).collect(),
+                None => match hebrew_syllable(w) {
+                    Some(p) => p.iter().map(seg).collect(),
+                    None => g2p().word(w, reduce),
+                },
             }
         };
         let syl: Vec<SylPlan> = lyrics_to_syllables(&text, &words)

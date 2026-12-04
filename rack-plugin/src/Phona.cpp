@@ -39,7 +39,9 @@ struct Phona : Module {
 		VOCT_INPUT, GLIDE_INPUT, VIBDEPTH_INPUT, VIBRATE_INPUT,
 		VOWEL_INPUT, NASAL_INPUT, LARYNX_INPUT,
 		TENSION_INPUT, BRIGHT_INPUT, BREATHY_INPUT, ROUGH_INPUT, FRY_INPUT,
-		GATE_INPUT, EFFORT_INPUT, EXT_INPUT, SOURCE_INPUT, RESET_INPUT, INPUTS_LEN
+		GATE_INPUT, EFFORT_INPUT, EXT_INPUT, SOURCE_INPUT, RESET_INPUT,
+		LETTER_INPUT, // Phona231: added last, so older patches keep their cables
+		INPUTS_LEN
 	};
 	enum OutputId { AUDIO_OUTPUT, OUTPUTS_LEN };
 	enum LightId { ENUMS(STATUS_LIGHT, 2), LIGHTS_LEN }; // green = sounding, red = fault
@@ -85,12 +87,15 @@ struct Phona : Module {
 		bool script;
 		int pStart[PhonaScript::SLOTS];
 		int pLen[PhonaScript::SLOTS];
+		bool hebrew; // Phona231: syllable i = letter i / 5 with vowel i % 5 (brace init leaves it false)
 	};
 	std::mutex lyricsMutex;                // guards `lyrics` and `sylTexts` (UI and worker threads only)
 	std::string lyrics;
 	std::vector<std::string> sylTexts;     // spelling of each syllable, for the panel
 	std::atomic<int> lyricsVersion{0};
 	std::atomic<bool> beatMode{false};
+	std::atomic<bool> hebrewMode{false}; // Phona231: each gate sings a Hebrew letter (LETTER input)
+	int hebNext = 0;                      // audio thread: next letter when LETTER is unpatched
 	std::atomic<int> beatShown{-1}; // -1 waiting, 0 rest, 1 B, 2 Pf, 3 t, 4 invalid
 	bool voiceBeat = false;
 	// Delay each edge, including multiple edges inside 1ms. Fixed storage covers the
@@ -193,6 +198,7 @@ struct Phona : Module {
 		configInput(SOURCE_INPUT, "Source CV (10V = full knob range)");
 		configInput(EXT_INPUT, "External sound (replaces the vocal folds; no effect when unpatched)");
 		configInput(VOCT_INPUT, "1V/octave pitch (polyphonic: one channel per voice)");
+		configInput(LETTER_INPUT, "Hebrew letter (Hebrew letters mode): 1 semitone per letter, 0 V = Alef, 1.75 V = Tav; polyphonic");
 		configInput(GATE_INPUT, "Gate / breath envelope (0.1-10V; unpatched = always on; polyphonic)");
 		const char* cvNames[] = {nullptr, "Glide", "Vibrato depth", "Vibrato rate", "Vowel", "Nasal", "Larynx", "Tension", "Brightness", "Breathiness", "Roughness", "Fry"};
 		for (int i = GLIDE_INPUT; i <= FRY_INPUT; i++)
@@ -222,6 +228,29 @@ struct Phona : Module {
 
 	void setBeatMode(bool on) {
 		if (beatMode.exchange(on) != on) lyricsVersion++;
+		if (on) setHebrewMode(false);
+	}
+	// Phona231: Hebrew letters mode. 22 letters × 5 vowels are planned once, as letter tokens.
+	void setHebrewMode(bool on) {
+		if (on) setBeatMode(false);
+		if (hebrewMode.exchange(on) != on) lyricsVersion++;
+	}
+	static constexpr int HEB_LETTERS = 22, HEB_VOWELS = 5;
+	static std::string hebrewText() {
+		std::string t;
+		for (int k = 0; k < HEB_LETTERS; k++)
+			for (int v = 0; v < HEB_VOWELS; v++) {
+				t += "heb";
+				t += (char) ('a' + k);
+				t += "ieaou"[v];
+				t += ' ';
+			}
+		return t;
+	}
+	static std::string hebrewName(int i) {
+		static const char* names[HEB_LETTERS] = {"Alef", "Bet", "Gimel", "Dalet", "He", "Vav", "Zayin", "Het", "Tet", "Yod", "Kaf",
+			"Lamed", "Mem", "Nun", "Samekh", "Ayin", "Pe", "Tsadi", "Qof", "Resh", "Shin", "Tav"};
+		return std::string(names[i / HEB_VOWELS]) + " " + "ieaou"[i % HEB_VOWELS];
 	}
 
 	// UI thread: new lyrics text. The worker turns it into syllables.
@@ -252,6 +281,7 @@ struct Phona : Module {
 	json_t* dataToJson() override {
 		json_t* root = json_object();
 		json_object_set_new(root, "beatbox", json_boolean(beatMode.load()));
+		json_object_set_new(root, "hebrew", json_boolean(hebrewMode.load()));
 		json_object_set_new(root, "voices", json_integer(polyMax.load()));
 		json_object_set_new(root, "quality", json_string(eco.load() ? "eco" : "full"));
 		json_object_set_new(root, "lyrics", json_string(getLyrics().c_str()));
@@ -259,6 +289,7 @@ struct Phona : Module {
 	}
 	void dataFromJson(json_t* root) override {
 		setBeatMode(json_is_true(json_object_get(root, "beatbox")));
+		setHebrewMode(json_is_true(json_object_get(root, "hebrew")));
 		json_t* v = json_object_get(root, "voices");
 		setPolyMax(v && json_is_integer(v) ? (int) json_integer_value(v) : 1); // older patches: mono
 		// Full only when chosen in 2.4.1 or later. Older patches load in Eco, also 2.3.0/2.4.0 patches
@@ -271,6 +302,7 @@ struct Phona : Module {
 	void onReset(const ResetEvent& e) override {
 		Module::onReset(e);
 		setBeatMode(false);
+		setHebrewMode(false);
 		setLyrics("");
 		setPolyMax(1);
 		eco = true;
@@ -310,10 +342,15 @@ struct Phona : Module {
 				}
 				double tune[CHIM_TUNE_N];
 				for (int i = 0; i < CHIM_TUNE_N; i++) tune[i] = tuneShared[i].load();
-				bool scr = scriptOn.load();
+				bool heb = hebrewMode.load() && !beat;
+				bool scr = scriptOn.load() && !heb;
 				int pStart[PhonaScript::SLOTS] = {}, pLen[PhonaScript::SLOTS] = {};
 				ChimLyrics* l = nullptr;
-				if (scr) {
+				if (heb) {
+					text = hebrewText();
+					l = chim_lyrics_new(text.c_str(), b == 1 ? 1.0 : 0.0, tune);
+				}
+				else if (scr) {
 					// the Script's phrases, joined. Each phrase's range = the syllables (or beat
 					// symbols) the text up to its end has, minus those before it.
 					std::string phr[PhonaScript::SLOTS];
@@ -346,16 +383,17 @@ struct Phona : Module {
 				for (int i = 0; i < n; i++) {
 					char buf[32];
 					chim_lyrics_text(l, i, buf, sizeof(buf));
-					texts.push_back(buf);
+					texts.push_back(heb ? hebrewName(i) : std::string(buf));
 				}
 				{
 					std::lock_guard<std::mutex> lock(lyricsMutex);
 					sylTexts = texts;
 				}
 				bool keep = lv == builtLyrVersion && b == builtLyrBody;
-				BuiltLyr* fresh = new BuiltLyr{l, {}, beat, lv, b, n, keep, {}, scr, {}, {}};
+				BuiltLyr* fresh = new BuiltLyr{l, {}, beat, lv, b, n, keep, {}, scr, {}, {}, false};
 				std::memcpy(fresh->pStart, pStart, sizeof(pStart));
 				std::memcpy(fresh->pLen, pLen, sizeof(pLen));
+				fresh->hebrew = heb && n == HEB_LETTERS * HEB_VOWELS;
 				for (const std::string& t : texts) {
 					std::array<char, 32> a{};
 					std::strncpy(a.data(), t.c_str(), a.size() - 1);
@@ -523,6 +561,19 @@ struct Phona : Module {
 	// Next syllable for voice `c` from `from` (`n` syllables): the chord's syllable if the voice
 	// joins a chord, else the next one (it starts a new chord).
 	int pickSyllable(int c, const BuiltLyr* from, int n, float sampleRate) {
+		if (from->hebrew) {
+			// LETTER: 1 semitone (1/12 V) per letter, 0 V = Alef; unpatched, the letters go in order.
+			// The vowel is the VOWEL control: i e a o u.
+			int letter;
+			if (inputs[LETTER_INPUT].isConnected())
+				letter = clamp((int) std::round(inputs[LETTER_INPUT].getPolyVoltage(c) * 12.f), 0, HEB_LETTERS - 1);
+			else {
+				letter = hebNext;
+				hebNext = (hebNext + 1) % HEB_LETTERS;
+			}
+			int vowel = clamp((int) std::round(knobCv(VOWEL_PARAM, VOWEL_INPUT, VOWEL_ATT_PARAM, c)), 0, HEB_VOWELS - 1);
+			return clamp(letter * HEB_VOWELS + vowel, 0, n - 1);
+		}
 		if (chordLeft > 0 && !(chordMask & (1u << c)) && chordSyl < n) {
 			chordMask |= 1u << c;
 			return chordSyl;
@@ -666,6 +717,7 @@ struct Phona : Module {
 		lyricsShown = wantLyr || wantBeat;
 		if (resetTrigger.process(inputs[RESET_INPUT].getVoltage(), 0.1f, 1.f)) {
 			syl = 0;
+			hebNext = 0;
 			chordLeft = 0;
 			if (wantBeat) { chim_beat_hit(voice[0], 0); beatShown = -1; }
 		}
@@ -1136,8 +1188,12 @@ struct PhonaWidget : ModuleWidget {
 		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(gx - 4.7f, y3 + midY)), module, Phona::GATE_INPUT));
 		addLabel(gx + 4.7f, y3 + midY - 6.6f, "RESET");
 		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(gx + 4.7f, y3 + midY)), module, Phona::RESET_INPUT));
-		addLabel(cellX(3, 5, 2), y3 + LABEL_Y, "EXT IN");
-		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(cellX(3, 5, 2), y3 + midY)), module, Phona::EXT_INPUT));
+		// EXT IN and LETTER (Phona231, Hebrew letters mode) share a cell
+		float ex = cellX(3, 5, 2);
+		addLabel(ex - 4.7f, y3 + midY - 6.6f, "EXT IN");
+		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(ex - 4.7f, y3 + midY)), module, Phona::EXT_INPUT));
+		addLabel(ex + 4.7f, y3 + midY - 6.6f, "LETTER");
+		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(ex + 4.7f, y3 + midY)), module, Phona::LETTER_INPUT));
 		addLabel(cellX(3, 5, 4), y3 + LABEL_Y, "OUT");
 		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(cellX(3, 5, 4), y3 + midY)), module, Phona::AUDIO_OUTPUT));
 
@@ -1200,8 +1256,10 @@ void PhonaWidget::appendContextMenu(Menu* menu) {
 		[=]() { return (size_t) (module->eco.load() ? 0 : 1); },
 		[=](size_t i) { module->eco = (i == 0); }));
 	menu->addChild(new MenuSeparator);
-	menu->addChild(createCheckMenuItem("Lyrics mode", "", [=]() { return !module->beatMode.load(); }, [=]() { module->setBeatMode(false); }));
+	menu->addChild(createCheckMenuItem("Lyrics mode", "", [=]() { return !module->beatMode.load() && !module->hebrewMode.load(); }, [=]() { module->setBeatMode(false); module->setHebrewMode(false); }));
 	menu->addChild(createCheckMenuItem("Beatbox mode", "", [=]() { return module->beatMode.load(); }, [=]() { module->setBeatMode(true); }));
+	menu->addChild(createCheckMenuItem("Hebrew letters (231 Gates)", "", [=]() { return module->hebrewMode.load(); }, [=]() { module->setHebrewMode(!module->hebrewMode.load()); }));
+	menu->addChild(createMenuLabel("Hebrew: each gate sings the LETTER input's letter with the VOWEL"));
 	menu->addChild(createMenuLabel("Lyrics: next syllable per gate; empty = vowel"));
 	menu->addChild(createMenuLabel("Beatbox: B kick, Pf snare, t hat, . rest"));
 	menu->addChild(createMenuLabel("Space-separated; invalid = silent step (?)"));
